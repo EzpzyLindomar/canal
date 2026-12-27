@@ -172,7 +172,7 @@
       <button class="btn btn-primary btn-block" type="submit" id="btn-join">Entrar na sala</button>
     </form>
     <div class="status-line" id="lobby-status" aria-live="polite"></div>
-    <p class="note">Funciona melhor no Chrome ou no Edge. Todo mundo precisa usar esta mesma versão do arquivo. Cabem até 8 pessoas por sala; com tela compartilhada, o ideal é até 4.</p>
+    <p class="note">Funciona melhor no Chrome ou no Edge. Todo mundo precisa usar esta mesma versão do arquivo. Cabem até 8 pessoas por sala; com tela compartilhada, o ideal é até 4.<span id="share-note"></span></p>
   </div>
 </main>
 
@@ -199,7 +199,7 @@
           <div class="small" id="empty-small"></div>
           <button class="btn btn-ghost btn-sm" id="empty-invite" type="button" hidden>Copiar convite</button>
         </div>
-        <div class="ov badge-sharing" id="badge-sharing" hidden><i class="rec"></i><span class="long">Você está compartilhando sua tela</span><span class="short">Compartilhando</span></div>
+        <div class="ov badge-sharing" id="badge-sharing" hidden><i class="rec"></i><span class="long" id="badge-share-long">Você está compartilhando sua tela</span><span class="short" id="badge-share-short">Compartilhando</span></div>
         <div class="ov stage-label" id="stage-label" hidden></div>
         <div class="ov stage-tools">
           <label class="vol" id="stage-vol-wrap" title="Volume do som da tela" hidden><span id="vol-icon"></span><input type="range" id="stage-vol" min="0" max="100" aria-label="Volume do som da tela"></label>
@@ -339,6 +339,8 @@ const ICONS = {
   micOff: '<path d="M15 9.3V6a3 3 0 0 0-5.7-1.3"/><path d="M9 9v3a3 3 0 0 0 5.1 2.1"/><path d="M5 11a7 7 0 0 0 11.4 5.4"/><path d="M12 18v3"/><path d="M3 3l18 18"/>',
   screen: '<rect x="3" y="4" width="18" height="12" rx="2"/><path d="M8 20h8M12 16v4"/>',
   screenOff: '<rect x="3" y="4" width="18" height="12" rx="2"/><path d="M8 20h8M12 16v4M9.5 7.5l5 5M14.5 7.5l-5 5"/>',
+  camera: '<path d="M14.5 4h-5L7 7H4a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2V9a2 2 0 0 0-2-2h-3l-2.5-3z"/><circle cx="12" cy="13" r="3"/>',
+  cameraOff: '<path d="M14.5 4h-5L7 7H4a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2V9a2 2 0 0 0-2-2h-3l-2.5-3z"/><circle cx="12" cy="13" r="3"/><path d="M2 2l20 20"/>',
   full: '<path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"/>',
   stats: '<path d="M5 20v-9M12 20V4M19 20v-6"/>',
   leave: '<path d="M15 4h3a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2h-3"/><path d="M10 17l-5-5 5-5"/><path d="M5 12h11"/>',
@@ -384,8 +386,13 @@ function readyLinks() { return [...S.links].filter((l) => l.ready && !l.closed);
 function onlineMembers() { return [...S.members.values()].filter((m) => m.state === 'online'); }
 function memberOf(l) { const m = l && l.uid ? S.members.get(l.uid) : null; return m && m.link === l ? m : null; }
 function broadcast(msg) { for (const l of S.links) if (l.ready && !l.closed) l.send(msg); }
-function myState() { return { muted: S.muted || !S.micTrack, sharing: !!S.share }; }
+function myState() { return { muted: S.muted || !S.micTrack, sharing: !!S.share, shareKind: S.share ? S.share.kind : null }; }
 function broadcastState() { broadcast(Object.assign({ t: 'state' }, myState())); }
+
+// No Android (Chrome/Edge/Samsung/Firefox) o navegador não expõe getDisplayMedia:
+// não existe API web para capturar a tela do aparelho. Nesses casos abrimos a câmera.
+function canShareScreen() { return !!(navigator.mediaDevices && navigator.mediaDevices.getDisplayMedia); }
+function canShareCamera() { return !!(navigator.mediaDevices && navigator.mediaDevices.getUserMedia); }
 
 /* =====================================================================
    AVISOS, CHAT E SONS
@@ -929,7 +936,7 @@ function onHello(l, d) {
       // Mesma pessoa que caiu e voltou (ex.: recarregou a página): tira o "fantasma".
       if (o.state === 'reconnecting' && normRoom(o.name) === normRoom(name)) { removeMember(o, 'silent'); kind = 'back'; }
     }
-    m = { uid: d.uid, name, color: colorFor(name), slot, link: null, state: 'online', muted: false, sharing: false,
+    m = { uid: d.uid, name, color: colorFor(name), slot, link: null, state: 'online', muted: false, sharing: false, shareKind: null,
           micStream: null, micReceiver: null, screenStream: null, audioEl: null,
           goneTimer: null, retryTimer: null, retryN: 0, speakUntil: 0 };
     S.members.set(d.uid, m);
@@ -947,6 +954,7 @@ function onHello(l, d) {
   m.muted = !!d.muted;
   const wasSharing = m.sharing;
   m.sharing = !!d.sharing;
+  m.shareKind = m.sharing ? (d.shareKind === 'camera' ? 'camera' : 'screen') : null;
   l.ready = true;
   setupMedia(l);
   l.send({ t: 'roster', list: rosterList() });
@@ -1035,8 +1043,9 @@ function onState(l, d) {
   m.muted = !!d.muted;
   const was = m.sharing;
   m.sharing = !!d.sharing;
+  m.shareKind = m.sharing ? (d.shareKind === 'camera' ? 'camera' : 'screen') : null;
   if (m.sharing && !was) {
-    toast(`${m.name} começou a compartilhar a tela.`);
+    toast(m.shareKind === 'camera' ? `${m.name} começou a compartilhar a câmera.` : `${m.name} começou a compartilhar a tela.`);
     if (!currentRemoteSharer()) S.stageUid = m.uid;
   }
   renderPeople();
@@ -1212,10 +1221,12 @@ function hookLocalLevel(stream) {
 
 async function startShare() {
   if (S.share) return;
-  if (!navigator.mediaDevices || !navigator.mediaDevices.getDisplayMedia) {
-    toast('Este navegador não permite compartilhar a tela (no celular não dá).');
-    return;
-  }
+  if (canShareScreen()) return startScreenShare();
+  if (canShareCamera()) return startCameraShare();
+  toast('Este navegador não permite compartilhar a tela nem abrir a câmera.');
+}
+
+async function startScreenShare() {
   const q = QUALITY[S.quality] || QUALITY.normal;
   let stream;
   try {
@@ -1234,7 +1245,7 @@ async function startShare() {
   try { vt.contentHint = q.hint; } catch (e) { /* navegador sem contentHint */ }
   const at = stream.getAudioTracks()[0] || null;
   if (at) { try { at.contentHint = 'music'; } catch (e) { /* ok */ } }
-  S.share = { stream, vt, at };
+  S.share = { stream, vt, at, kind: 'screen' };
   vt.addEventListener('ended', () => { if (S.share && S.share.vt === vt) stopShare(); });
   for (const l of readyLinks()) attachShareTo(l);
   broadcastState();
@@ -1246,6 +1257,33 @@ async function startShare() {
       toast('Você está mandando o som do PC. Se alguém ouvir a própria voz de volta (eco), compartilhe de novo sem marcar o áudio.', 8000);
     }
   }
+  renderAll();
+}
+
+// Alternativa para aparelhos sem captura de tela (Android): transmite a câmera.
+async function startCameraShare() {
+  const q = QUALITY[S.quality] || QUALITY.normal;
+  const maxFps = Math.min(q.fps, 30);
+  let stream;
+  try {
+    stream = await navigator.mediaDevices.getUserMedia({
+      video: { facingMode: { ideal: 'environment' }, width: { ideal: Math.min(q.w, 1920) }, height: { ideal: Math.min(q.h, 1080) }, frameRate: { ideal: maxFps, max: maxFps } },
+      audio: false,
+    });
+  } catch (e) {
+    const denied = e && (e.name === 'NotAllowedError' || e.name === 'SecurityError');
+    toast(denied ? 'Permissão de câmera negada. Libere a câmera para o site e tente de novo.' : 'Não foi possível abrir a câmera: ' + ((e && e.message) || e));
+    return;
+  }
+  if (S.phase !== 'call' || S.left) { stream.getTracks().forEach((t) => t.stop()); return; }
+  const vt = stream.getVideoTracks()[0];
+  if (!vt) { stream.getTracks().forEach((t) => t.stop()); return; }
+  try { vt.contentHint = 'motion'; } catch (e) { /* ok */ }
+  S.share = { stream, vt, at: null, kind: 'camera' };
+  vt.addEventListener('ended', () => { if (S.share && S.share.vt === vt) stopShare(); });
+  for (const l of readyLinks()) attachShareTo(l);
+  broadcastState();
+  toast('Seu navegador não permite capturar a tela neste aparelho; a câmera foi aberta no lugar. Aponte para o que quer mostrar.', 7000);
   renderAll();
 }
 
@@ -1314,8 +1352,10 @@ async function setQuality(key) {
   const sh = S.share;
   if (sh) {
     const q = QUALITY[key];
-    try { sh.vt.contentHint = q.hint; } catch (e) { /* ok */ }
-    try { await sh.vt.applyConstraints({ width: { max: q.w }, height: { max: q.h }, frameRate: { ideal: q.fps, max: q.fps } }); }
+    const cam = sh.kind === 'camera';
+    const maxFps = cam ? Math.min(q.fps, 30) : q.fps;
+    try { sh.vt.contentHint = cam ? 'motion' : q.hint; } catch (e) { /* ok */ }
+    try { await sh.vt.applyConstraints({ width: { max: q.w }, height: { max: q.h }, frameRate: { ideal: maxFps, max: maxFps } }); }
     catch (e) { log('applyConstraints falhou', e && e.message); }
     for (const l of readyLinks()) applyVideoParams(l);
     toast(`Qualidade: ${q.label} (${q.tip})`);
@@ -1482,10 +1522,12 @@ function updatePersonRow(li, uid) {
   const icons = li.querySelector('.picons');
   const muted = me ? (S.muted || !S.micTrack) : m.muted;
   const sharing = me ? !!S.share : m.sharing;
-  const sig = (muted ? 'm' : '') + (sharing ? 's' : '');
+  const skind = sharing ? ((me ? (S.share && S.share.kind) : m.shareKind) === 'camera' ? 'camera' : 'screen') : '';
+  const sig = (muted ? 'm' : '') + (sharing ? 's' + skind : '');
   if (icons.dataset.sig !== sig) {
     icons.dataset.sig = sig;
-    icons.innerHTML = (sharing ? `<span class="acc" title="Compartilhando a tela">${svg('screen')}</span>` : '')
+    const shareTitle = skind === 'camera' ? 'Compartilhando a câmera' : 'Compartilhando a tela';
+    icons.innerHTML = (sharing ? `<span class="acc" title="${shareTitle}">${svg(skind === 'camera' ? 'camera' : 'screen')}</span>` : '')
       + (muted ? `<span class="red" title="Microfone desligado">${svg('micOff')}</span>` : '');
   }
   if (!me) {
@@ -1522,7 +1564,7 @@ function renderStage() {
         const b = document.createElement('button');
         b.type = 'button';
         b.className = 'tab' + (m === cur ? ' on' : '');
-        b.textContent = 'Tela de ' + m.name;
+        b.textContent = (m.shareKind === 'camera' ? 'Câmera de ' : 'Tela de ') + m.name;
         b.addEventListener('click', () => { S.stageUid = m.uid; renderStage(); });
         tabs.appendChild(b);
       }
@@ -1535,8 +1577,8 @@ function renderStage() {
   const video = $('stage-video');
   let want = null;
   let label = '';
-  if (cur) { want = cur.screenStream || null; label = 'Tela de ' + cur.name; }
-  else if (S.share) { want = S.share.stream; label = 'Prévia da sua tela'; }
+  if (cur) { want = cur.screenStream || null; label = (cur.shareKind === 'camera' ? 'Câmera de ' : 'Tela de ') + cur.name; }
+  else if (S.share) { want = S.share.stream; label = S.share.kind === 'camera' ? 'Prévia da sua câmera' : 'Prévia da sua tela'; }
   video.muted = !cur;
   video.volume = S.stageVol;
   if (video.srcObject !== want) { video.srcObject = want; safePlay(video); }
@@ -1551,6 +1593,11 @@ function renderStage() {
   if (pip.srcObject !== pipWant) { pip.srcObject = pipWant; safePlay(pip); }
   $('pip').hidden = !showPip;
   $('badge-sharing').hidden = !S.share;
+  if (S.share) {
+    const cam = S.share.kind === 'camera';
+    $('badge-share-long').textContent = cam ? 'Você está transmitindo pela câmera' : 'Você está compartilhando sua tela';
+    $('badge-share-short').textContent = cam ? 'Câmera' : 'Compartilhando';
+  }
 
   const empty = $('stage-empty');
   if (want) { empty.hidden = true; return; }
@@ -1569,8 +1616,10 @@ function renderStage() {
     small = 'Quem entrar com o mesmo código se conecta com você automaticamente.';
     showInvite = true;
   } else {
-    big = 'Ninguém está compartilhando a tela.';
-    small = 'Clique em "Compartilhar tela" para mostrar a sua.';
+    big = canShareScreen() ? 'Ninguém está compartilhando a tela.' : 'Ninguém está transmitindo nada.';
+    small = canShareScreen() || canShareCamera()
+      ? `Clique em "${canShareScreen() ? 'Compartilhar tela' : 'Compartilhar câmera'}" para mostrar a sua.`
+      : 'Este navegador não permite compartilhar a tela nem abrir a câmera.';
   }
   if (S.peer && !S.serverOk) small = 'O servidor de sinalização caiu; reconectando. Quem já está na call continua normalmente.';
   $('empty-big').textContent = big;
@@ -1594,15 +1643,23 @@ function renderControls() {
   b.title = S.micTrack ? 'Ligar/desligar o microfone (atalho: M)' : 'Tentar usar o microfone de novo';
 
   const sb = $('btn-share');
-  const can = !!(navigator.mediaDevices && navigator.mediaDevices.getDisplayMedia);
-  sb.className = 'btn ctl' + (S.share ? ' sharing' : ' btn-primary');
-  const ssig = S.share ? 'on' : 'off';
+  const screenOk = canShareScreen();
+  const camOk = canShareCamera();
+  const active = !!S.share;
+  const kind = active ? S.share.kind : (screenOk ? 'screen' : (camOk ? 'camera' : null));
+  sb.className = 'btn ctl' + (active ? ' sharing' : ' btn-primary');
+  const ssig = (active ? 'on:' : 'off:') + (kind || 'none');
   if (sb.dataset.sig !== ssig) {
     sb.dataset.sig = ssig;
-    sb.innerHTML = S.share ? svg('screenOff') + '<span>Parar de compartilhar</span>' : svg('screen') + '<span>Compartilhar tela</span>';
+    const icon = active ? (kind === 'camera' ? 'cameraOff' : 'screenOff') : (kind === 'camera' ? 'camera' : 'screen');
+    const label = active ? 'Parar de compartilhar' : (kind === 'camera' ? 'Compartilhar câmera' : 'Compartilhar tela');
+    sb.innerHTML = svg(icon) + `<span>${label}</span>`;
   }
-  sb.disabled = !can;
-  sb.title = can ? '' : 'Este navegador/aparelho não permite compartilhar a tela';
+  sb.disabled = !kind;
+  sb.title = !kind ? 'Este navegador/aparelho não permite compartilhar a tela nem abrir a câmera'
+    : active ? 'Parar de compartilhar'
+    : kind === 'camera' ? 'Este navegador não permite capturar a tela no aparelho; a câmera será usada como alternativa'
+    : '';
   $('sel-quality').value = S.quality;
 }
 
@@ -1830,6 +1887,11 @@ window.__canal = () => ({
 });
 
 function init() {
+  if (!canShareScreen()) {
+    $('share-note').textContent = canShareCamera()
+      ? ' Neste aparelho o navegador não permite capturar a tela; o botão de compartilhar abre a câmera como alternativa.'
+      : ' Neste navegador não é possível compartilhar a tela nem abrir a câmera.';
+  }
   const sel = $('sel-quality');
   for (const [k, q] of Object.entries(QUALITY)) {
     const o = document.createElement('option');
